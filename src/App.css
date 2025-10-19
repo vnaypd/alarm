@@ -599,3 +599,43 @@ body {
   transform: translateY(-2px);
   box-shadow: 0 6px 20px rgba(245, 158, 11, 0.4);
 }
+
+/* Service Worker Status */
+.service-worker-status {
+  padding: 8px 16px;
+  border-radius: 20px;
+  font-size: 0.85em;
+  font-weight: 600;
+  margin: 10px 0;
+}
+
+.service-worker-status.ready {
+  background: rgba(16, 185, 129, 0.2);
+  color: #059669;
+  border: 1px solid #10b981;
+}
+
+.service-worker-status.loading {
+  background: rgba(245, 158, 11, 0.2);
+  color: #d97706;
+  border: 1px solid #f59e0b;
+}
+
+/* Test Background Button */
+.test-background-btn {
+  padding: 10px 20px;
+  background: linear-gradient(135deg, #8b5cf6, #7c3aed);
+  color: white;
+  border: none;
+  border-radius: 10px;
+  font-size: 0.9em;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  margin-top: 10px;
+}
+
+.test-background-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 20px rgba(139, 92, 246, 0.4);
+}

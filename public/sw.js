@@ -1,44 +1,54 @@
 // public/sw.js
-const CACHE_NAME = 'smart-alarm-v3';
+const CACHE_NAME = 'smart-alarm-v1';
 const ALARM_DB_NAME = 'smartAlarmsDB';
 
 // Install Service Worker
 self.addEventListener('install', (event) => {
-     console.log('Service Worker installed');
-     self.skipWaiting();
+     console.log('Service Worker: Installing...');
+     self.skipWaiting(); // Activate immediately
 });
 
 // Activate Service Worker
 self.addEventListener('activate', (event) => {
-     console.log('Service Worker activated');
-     event.waitUntil(self.clients.claim());
-     startBackgroundAlarmChecker();
+     console.log('Service Worker: Activated');
+     event.waitUntil(self.clients.claim()); // Take control immediately
+     startAlarmChecker();
 });
 
-// Background alarm checking (runs even when tab is closed)
-function startBackgroundAlarmChecker() {
+// Start checking alarms in background
+function startAlarmChecker() {
+     console.log('Service Worker: Starting background alarm checker');
+
+     // Check alarms immediately
+     checkAlarms();
+
+     // Then check every 30 seconds
      setInterval(() => {
-          checkBackgroundAlarms();
+          checkAlarms();
      }, 30000); // Check every 30 seconds
 }
 
-async function checkBackgroundAlarms() {
+// Check for alarms that should ring
+async function checkAlarms() {
      try {
           const alarms = await getAlarmsFromDB();
           const now = Date.now();
 
+          console.log(`Service Worker: Checking ${alarms.length} alarms`);
+
           alarms.forEach(alarm => {
-               // Check if alarm should ring (within 10-minute window)
+               // Check if alarm should ring now (within 10 minute window)
                if (alarm.isActive && now >= alarm.scheduledTime && now <= alarm.scheduledTime + 600000) {
-                    console.log('Background: Alarm triggered', alarm.label);
+                    console.log('Service Worker: Triggering alarm:', alarm.label);
                     triggerBackgroundAlarm(alarm);
                }
           });
      } catch (error) {
-          console.log('Background alarm check error:', error);
+          console.log('Service Worker: Error checking alarms:', error);
      }
 }
 
+// Get alarms from IndexedDB
 async function getAlarmsFromDB() {
      return new Promise((resolve) => {
           const request = indexedDB.open(ALARM_DB_NAME, 1);
@@ -52,36 +62,44 @@ async function getAlarmsFromDB() {
 
                const transaction = db.transaction(['alarms'], 'readonly');
                const store = transaction.objectStore('alarms');
-               const getAllRequest = store.getAll();
+               const request = store.getAll();
 
-               getAllRequest.onsuccess = () => resolve(getAllRequest.result || []);
-               getAllRequest.onerror = () => resolve([]);
+               request.onsuccess = () => resolve(request.result || []);
+               request.onerror = () => resolve([]);
           };
 
           request.onerror = () => resolve([]);
      });
 }
 
+// Trigger alarm in background
 function triggerBackgroundAlarm(alarm) {
-     // Show browser notification (works even when tab closed)
+     console.log('Service Worker: Showing notification for:', alarm.label);
+
+     // Show persistent notification
      self.registration.showNotification(`🚨 ${alarm.label}`, {
           body: 'Click to solve the question and stop the alarm!',
-          icon: '/icons/icon-192x192.png',
-          badge: '/icons/icon-192x192.png',
+          icon: '/favicon.ico',
+          badge: '/favicon.ico',
           tag: `alarm-${alarm.id}`,
           requireInteraction: true,
           silent: false,
           vibrate: [200, 100, 200, 100, 200],
+          actions: [
+               { action: 'solve', title: '🔔 Solve Question' },
+               { action: 'snooze', title: '⏰ Snooze 5 min' }
+          ],
           data: {
                alarmId: alarm.id,
                alarmData: alarm
           }
      });
 
-     // Deactivate alarm in background
+     // Mark alarm as triggered
      deactivateAlarmInDB(alarm.id);
 }
 
+// Deactivate alarm after triggering
 async function deactivateAlarmInDB(alarmId) {
      const request = indexedDB.open(ALARM_DB_NAME, 1);
 
@@ -105,30 +123,76 @@ async function deactivateAlarmInDB(alarmId) {
 
 // Handle notification clicks
 self.addEventListener('notificationclick', (event) => {
+     console.log('Service Worker: Notification clicked', event.action);
      event.notification.close();
 
      const alarmData = event.notification.data.alarmData;
 
-     event.waitUntil(
-          self.clients.matchAll().then(clients => {
-               // Focus existing tab or open new one
-               if (clients.length > 0) {
-                    clients[0].focus();
-                    clients[0].postMessage({
-                         type: 'ALARM_TRIGGERED_BACKGROUND',
-                         alarm: alarmData
-                    });
-               } else {
-                    // Open new tab with alarm data
-                    self.clients.openWindow('/?alarm=' + alarmData.id);
-               }
-          })
-     );
+     if (event.action === 'snooze') {
+          // Snooze for 5 minutes
+          event.waitUntil(snoozeAlarm(alarmData));
+     } else {
+          // Open the app to solve question
+          event.waitUntil(
+               self.clients.matchAll().then(clients => {
+                    // Focus existing tab or open new one
+                    if (clients.length > 0) {
+                         const client = clients[0];
+                         client.focus();
+                         client.postMessage({
+                              type: 'ALARM_TRIGGERED_BACKGROUND',
+                              alarm: alarmData
+                         });
+                    } else {
+                         // Open new tab with alarm data
+                         self.clients.openWindow('/?alarm=' + alarmData.id);
+                    }
+               })
+          );
+     }
 });
+
+// Snooze alarm for 5 minutes
+async function snoozeAlarm(alarm) {
+     const snoozedAlarm = {
+          ...alarm,
+          scheduledTime: Date.now() + 300000, // 5 minutes from now
+          isActive: true
+     };
+
+     const request = indexedDB.open(ALARM_DB_NAME, 1);
+     request.onsuccess = (event) => {
+          const db = event.target.result;
+          if (db.objectStoreNames.contains('alarms')) {
+               const transaction = db.transaction(['alarms'], 'readwrite');
+               const store = transaction.objectStore('alarms');
+               store.put(snoozedAlarm);
+          }
+     };
+
+     // Show snooze confirmation
+     self.registration.showNotification(`⏰ ${alarm.label} Snoozed`, {
+          body: 'Alarm will ring again in 5 minutes',
+          icon: '/favicon.ico',
+          tag: 'snooze'
+     });
+}
 
 // Handle messages from main app
 self.addEventListener('message', (event) => {
+     console.log('Service Worker: Received message', event.data);
+
      if (event.data.type === 'NEW_ALARM') {
           console.log('Service Worker: New alarm registered');
      }
+
+     if (event.data.type === 'CHECK_ALARMS_NOW') {
+          // Force immediate alarm check
+          checkAlarms();
+     }
+});
+
+// Handle push events (for future push notification support)
+self.addEventListener('push', (event) => {
+     console.log('Service Worker: Push event received');
 });

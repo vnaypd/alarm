@@ -11,6 +11,7 @@ const App = () => {
   const [isAlarmRinging, setIsAlarmRinging] = useState(false);
   const [activeAlarmId, setActiveAlarmId] = useState(null);
   const [currentTime, setCurrentTime] = useState(new Date());
+  const [serviceWorkerReady, setServiceWorkerReady] = useState(false);
   const audioRef = useRef(null);
 
   // Questions with multiple choices
@@ -57,11 +58,10 @@ const App = () => {
     initializeServiceWorker();
     initializeDatabase();
     loadAlarms();
-    setupMessageListener();
 
     // Check URL for alarm parameters (if opened from notification)
     checkUrlForAlarm();
-  }, []);
+  });
 
   // Real-time clock
   useEffect(() => {
@@ -79,7 +79,7 @@ const App = () => {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [alarms]);
+  });
 
   // Countdown timer
   useEffect(() => {
@@ -100,19 +100,46 @@ const App = () => {
   }, [isAlarmRinging, timeLeft]);
 
   const initializeServiceWorker = async () => {
-    if ('serviceWorker' in navigator && 'Notification' in window) {
+    if ('serviceWorker' in navigator) {
       try {
-        // Request notification permission
-        const permission = await Notification.requestPermission();
-        console.log('Notification permission:', permission);
+        console.log('Initializing Service Worker...');
+
+        // Request notification permission first
+        if ('Notification' in window) {
+          const permission = await Notification.requestPermission();
+          console.log('Notification permission:', permission);
+        }
 
         // Register service worker
         const registration = await navigator.serviceWorker.register('/sw.js');
-        console.log('Service Worker registered for background alarms');
+        console.log('Service Worker registered successfully:', registration);
+
+        // Wait for service worker to be ready
+        if (registration.installing) {
+          registration.installing.addEventListener('statechange', (event) => {
+            if (event.target.state === 'activated') {
+              setServiceWorkerReady(true);
+              console.log('Service Worker is ready!');
+            }
+          });
+        } else if (registration.active) {
+          setServiceWorkerReady(true);
+          console.log('Service Worker is already active!');
+        }
+
+        // Listen for messages from service worker
+        navigator.serviceWorker.addEventListener('message', (event) => {
+          if (event.data.type === 'ALARM_TRIGGERED_BACKGROUND') {
+            console.log('Received alarm from service worker:', event.data.alarm);
+            triggerAlarm(event.data.alarm);
+          }
+        });
 
       } catch (error) {
-        console.log('Service Worker registration failed:', error);
+        console.error('Service Worker registration failed:', error);
       }
+    } else {
+      console.log('Service Workers are not supported in this browser');
     }
   };
 
@@ -124,26 +151,24 @@ const App = () => {
       if (!db.objectStoreNames.contains('alarms')) {
         const store = db.createObjectStore('alarms', { keyPath: 'id' });
         store.createIndex('scheduledTime', 'scheduledTime', { unique: false });
+        console.log('IndexedDB database created');
       }
     };
-  };
 
-  const setupMessageListener = () => {
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.addEventListener('message', (event) => {
-        if (event.data.type === 'ALARM_TRIGGERED_BACKGROUND') {
-          // Alarm triggered from background - start ringing
-          triggerAlarm(event.data.alarm);
-        }
-      });
-    }
+    request.onsuccess = () => {
+      console.log('IndexedDB initialized successfully');
+    };
+
+    request.onerror = (error) => {
+      console.error('IndexedDB initialization failed:', error);
+    };
   };
 
   const checkUrlForAlarm = () => {
     const urlParams = new URLSearchParams(window.location.search);
     const alarmId = urlParams.get('alarm');
     if (alarmId) {
-      // App was opened from notification, check for active alarms
+      console.log('App opened from notification with alarm:', alarmId);
       checkRecentAlarms();
     }
   };
@@ -155,6 +180,7 @@ const App = () => {
     // Check for alarms that should have rung in the last 10 minutes
     alarms.forEach(alarm => {
       if (now >= alarm.scheduledTime && now <= alarm.scheduledTime + 600000) {
+        console.log('Found recent alarm to trigger:', alarm.label);
         triggerAlarm(alarm);
       }
     });
@@ -191,10 +217,10 @@ const App = () => {
         const db = event.target.result;
         const transaction = db.transaction(['alarms'], 'readwrite');
         const store = transaction.objectStore('alarms');
-        store.put(alarm);
+        const putRequest = store.put(alarm);
 
-        transaction.oncomplete = () => resolve();
-        transaction.onerror = () => reject(transaction.error);
+        putRequest.onsuccess = () => resolve();
+        putRequest.onerror = () => reject(putRequest.error);
       };
 
       request.onerror = () => reject(request.error);
@@ -209,17 +235,20 @@ const App = () => {
         const db = event.target.result;
         const transaction = db.transaction(['alarms'], 'readwrite');
         const store = transaction.objectStore('alarms');
-        store.delete(alarmId);
+        const deleteRequest = store.delete(alarmId);
 
-        transaction.oncomplete = () => resolve();
-        transaction.onerror = () => reject(transaction.error);
+        deleteRequest.onsuccess = () => resolve();
+        deleteRequest.onerror = () => reject(deleteRequest.error);
       };
+
+      request.onerror = () => reject(request.error);
     });
   };
 
   const loadAlarms = () => {
     getAlarmsFromDB().then(alarms => {
       setAlarms(alarms);
+      console.log('Loaded alarms from database:', alarms.length);
     });
   };
 
@@ -229,6 +258,7 @@ const App = () => {
 
     activeAlarms.forEach(alarm => {
       if (now >= alarm.scheduledTime) {
+        console.log('Alarm triggered in main app:', alarm.label);
         triggerAlarm(alarm);
 
         // Deactivate this alarm
@@ -270,7 +300,16 @@ const App = () => {
     setAlarmTime('');
     setAlarmLabel('');
 
-    console.log('Alarm saved to background database');
+    console.log('Alarm saved to database:', newAlarm);
+
+    // Notify service worker about new alarm
+    if (serviceWorkerReady && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage({
+        type: 'NEW_ALARM',
+        alarm: newAlarm
+      });
+    }
+
     alert(`✅ Alarm "${newAlarm.label}" set for ${alarmDate.toLocaleTimeString()}\n\n🔔 Will ring even if you close the tab!`);
   };
 
@@ -380,6 +419,22 @@ const App = () => {
 
   const activeAlarmsCount = alarms.filter(alarm => alarm.isActive).length;
 
+  // Test function to verify service worker is working
+  const testBackgroundAlarm = () => {
+    const testAlarm = {
+      id: `test_${Date.now()}`,
+      time: '00:00',
+      label: 'Background Test Alarm',
+      scheduledTime: Date.now() + 10000, // 10 seconds
+      isActive: true,
+    };
+
+    saveAlarmToDB(testAlarm).then(() => {
+      setAlarms(prev => [...prev, testAlarm]);
+      alert('🧪 Background test alarm set! Close the tab and wait 10 seconds - you should get a notification!');
+    });
+  };
+
   return (
     <div className="app">
       {/* Audio element for your custom alarm sound */}
@@ -411,6 +466,19 @@ const App = () => {
           </div>
           <h1>⏰ Smart Alarm</h1>
           <p>Works even when tab is closed! 🔔</p>
+
+          {/* Service Worker Status */}
+          <div className={`service-worker-status ${serviceWorkerReady ? 'ready' : 'loading'}`}>
+            {serviceWorkerReady ? '✅ Background alarms enabled' : '⏳ Loading background service...'}
+          </div>
+
+          {/* Test Background Alarm Button */}
+          <button
+            onClick={testBackgroundAlarm}
+            className="test-background-btn"
+          >
+            🧪 Test Background Alarm (10s)
+          </button>
         </div>
 
         {!isAlarmRinging ? (
@@ -493,7 +561,7 @@ const App = () => {
                 </div>
 
                 <div className="alarms-summary">
-                  <p>💡 Alarms work in background! Close tab - you'll get notifications!</p>
+                  <p>💡 Alarms work in background! Close tab - Service Worker will show notifications!</p>
                 </div>
               </div>
             )}
@@ -505,8 +573,8 @@ const App = () => {
                 <h3>No Alarms Set</h3>
                 <p>Set your first alarm above to get started!</p>
                 <div className="features">
-                  <div className="feature">🔔 Rings even when tab closed</div>
-                  <div className="feature">📱 Browser notifications</div>
+                  <div className="feature">🔔 Service Worker background alarms</div>
+                  <div className="feature">📱 Notifications when tab closed</div>
                   <div className="feature">🎯 Multiple choice questions</div>
                   <div className="feature">⏰ Real-time clock</div>
                 </div>
